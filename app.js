@@ -1,6 +1,7 @@
 (() => {
   'use strict';
   const DATA = window.STUDY_DATA;
+  const ADVANCED_EXAMS = window.ADVANCED_EXAMS || [];
   const PDF_SETS = {
     practice: [
       ['연습문제 1·2','총론 · 계약총론','[연습문제] 채권각론 - 1. 총론, 2. 계약총론.pdf',[1,2,3,4],10],
@@ -11,13 +12,15 @@
     ]
   };
   const KEY = 'law-study-v1';
+  const DRAFT_KEY = 'law-study-drafts-v1';
   const CLOUD_TABLE = 'study_progress';
   const CIRC = ['①','②','③','④','⑤','⑥'];
-  const titles = {dashboard:'학습 홈',practice:'단원별 학습',mock:'모의고사 20회',review:'오답·즐겨찾기',ai:'AI 출제 센터'};
-  const initial = {answers:{},bookmarks:[],history:[],customExams:[]};
+  const titles = {dashboard:'학습 홈',practice:'단원별 학습',mock:'모의고사 20회',advanced:'심화 모의고사 10회',review:'오답·즐겨찾기',ai:'AI 출제 센터'};
   let state = load();
+  let drafts = loadDrafts();
   let session = null;
   let timerId = null;
+  let timerDeadline = null;
   let currentPage = 'dashboard';
   let cloudUser = null;
   let cloudReady = false;
@@ -44,7 +47,9 @@
   function mergeState(local,remote){
     const a=cleanState(remote),b=cleanState(local),answers={...a.answers};
     Object.entries(b.answers).forEach(([id,item])=>{if(!answers[id]||Number(item.date||0)>=Number(answers[id].date||0))answers[id]=item});
-    const history=[...a.history,...b.history].filter((item,index,list)=>index===list.findIndex(x=>`${x.round}|${x.title}|${x.date}|${x.score}|${x.total}`===`${item.round}|${item.title}|${item.date}|${item.score}|${item.total}`)).sort((x,y)=>Number(y.date||0)-Number(x.date||0)).slice(0,100);
+    const attemptKey = item => JSON.stringify([item.examId || item.round, item.title, item.date, item.score, item.total]);
+    const history = [...new Map([...a.history, ...b.history].map(item => [attemptKey(item), item])).values()]
+      .sort((x,y)=>Number(y.date||0)-Number(x.date||0)).slice(0,100);
     const customExams=[...a.customExams,...b.customExams].filter((item,index,list)=>index===list.findIndex(x=>`${x.title}|${x.date}`===`${item.title}|${item.date}`));
     return {answers,bookmarks:[...new Set([...a.bookmarks,...b.bookmarks])],history,customExams};
   }
@@ -124,9 +129,60 @@
     const pdfPractice=PDF_SETS.practice.flatMap((_,i)=>pdfPracticeQuestions(i));
     const workbook=DATA.workbook.flatMap((_,i)=>workbookQuestions(i));
     const mock=DATA.mock.flatMap((E,ei)=>E.q.map((q,i)=>({...q,id:`m${ei+1}_${i}`})));
-    return {practice,pdfPractice,workbook,mock,all:[...pdfPractice,...practice,...workbook,...mock]};
+    const advanced = ADVANCED_EXAMS.flatMap(exam => exam.groups.flatMap(group => group.questions));
+    return {practice,pdfPractice,workbook,mock,all:[...pdfPractice,...practice,...workbook,...mock,...advanced]};
   }
   const bank=normalize();
+  const questionsById = new Map(bank.all.map(question => [uid(question), question]));
+
+  function loadDrafts() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(DRAFT_KEY) || '{}');
+      return saved && typeof saved === 'object' && !Array.isArray(saved) ? saved : {};
+    } catch {
+      return {};
+    }
+  }
+
+  function persistDrafts(key, draft) {
+    try {
+      drafts = key === undefined ? {} : loadDrafts();
+      if (key !== undefined) delete drafts[key];
+      if (draft) drafts[key] = draft;
+      localStorage.setItem(DRAFT_KEY, JSON.stringify(drafts));
+      return true;
+    } catch {
+      if (draft) drafts[key] = draft;
+      return false;
+    }
+  }
+
+  function saveDraft() {
+    if (!session || session.completed) return true;
+    rememberRemainingTime();
+    const {key, title, mode, round, examId, index, selected, revealed, left, minutes, page} = session;
+    const draft = {
+      key, title, mode, round, examId, index, selected: [...selected], revealed: [...revealed],
+      left, minutes, page, updated: Date.now(), ids: session.questions.map(uid)
+    };
+    return persistDrafts(key, draft);
+  }
+
+  function removeDraft(key) {
+    persistDrafts(key);
+  }
+
+  function resolveDraft(draft) {
+    if (!Array.isArray(draft?.ids) || !draft.ids.length) return null;
+    const custom = new Map(state.customExams.flatMap(exam => exam.questions).map(q => [uid(q), q]));
+    const questions = draft.ids.map(id => questionsById.get(id) || custom.get(id));
+    return questions.every(Boolean) ? questions : null;
+  }
+
+  function latestDraft() {
+    return Object.values(drafts).reverse().sort((a,b)=>(b?.updated || 0) - (a?.updated || 0))
+      .find(draft => Number.isInteger(draft?.index) && Boolean(resolveDraft(draft)));
+  }
   function rng(seed){let x=seed|0;return()=>((x=Math.imul(48271,x)%2147483647)&2147483647)/2147483647}
   function seeded(items,seed){const a=[...items],r=rng(seed);for(let i=a.length-1;i>0;i--){const j=Math.floor(r()*(i+1));[a[i],a[j]]=[a[j],a[i]]}return a}
   function examQuestions(round){
@@ -144,24 +200,38 @@
   function updateSide(){const s=stats(),p=Math.min(100,pct(s.done,bank.all.length));document.getElementById('sideProgress').style.width=p+'%';document.getElementById('sideProgressText').textContent=`${s.done}문항 학습 · ${s.rate}%`}
   function toast(msg){const el=document.getElementById('toast');el.textContent=msg;el.classList.add('show');setTimeout(()=>el.classList.remove('show'),1800)}
   function go(page){
+    if (!saveDraft()) toast('이 브라우저에 진행 상황을 저장하지 못했습니다.');
     stopTimer();session=null;currentPage=page;
     document.querySelectorAll('#nav button').forEach(b=>b.classList.toggle('active',b.dataset.page===page));
     document.getElementById('pageTitle').textContent=titles[page];
     document.querySelector('.sidebar').classList.remove('open');
-    ({dashboard,practice,mock,review,ai}[page]||dashboard)();window.scrollTo(0,0);
+    ({dashboard,practice,mock,advanced,review,ai}[page]||dashboard)();window.scrollTo(0,0);
   }
   document.getElementById('nav').onclick=e=>{const b=e.target.closest('button[data-page]');if(b)go(b.dataset.page)};
   document.getElementById('menuBtn').onclick=()=>document.querySelector('.sidebar').classList.toggle('open');
   cloudAuth.onclick=()=>cloudUser?cloudAccount():cloudLogin();
-  document.getElementById('resetData').onclick=()=>{if(confirm('모든 풀이·오답·시험 기록을 초기화할까요?')){state={...initial,answers:{},bookmarks:[],history:[],customExams:[]};save();go('dashboard')}};
+  document.getElementById('resetData').onclick=()=>{
+    if (!confirm('모든 풀이·오답·시험 기록과 진행 중인 학습을 초기화할까요?')) return;
+    stopTimer();
+    session = null;
+    drafts = {};
+    persistDrafts();
+    state = cleanState();
+    save();
+    go('dashboard');
+  };
 
   function dashboard(){
     const s=stats(),recent=state.history[0];
-    view.innerHTML=`<section class="hero"><div><span class="eyebrow">Civil Law · Special Contracts</span><h1>오늘도 한 문제씩, 판례처럼 정확하게.</h1><p>연습문제, 웹교안 문제, 워크북 심화문제를 자료별로 학습하고 기존 모의고사로 시험 감각을 점검하세요.</p></div><div class="cta"><button class="btn gold" data-act="continue">학습 시작하기</button></div></section>
+    const draft = latestDraft();
+    const resume = draft
+      ? `<p>${esc(draft.title)} · ${draft.index + 1} / ${draft.ids.length}번</p><button class="btn gold" data-act="resume">이어서 풀기</button>`
+      : '<button class="btn gold" data-act="continue">학습 시작하기</button>';
+    view.innerHTML=`<section class="hero"><div><span class="eyebrow">Civil Law · Special Contracts</span><h1>오늘도 한 문제씩, 판례처럼 정확하게.</h1><p>자료별로 학습하고 일반·심화 모의고사로 시험 감각을 점검하세요.</p></div><div class="cta">${resume}</div></section>
     <section class="stats"><div class="stat"><small>학습한 문제</small><strong>${s.done}</strong><i>전체 ${bank.all.length}문항</i></div><div class="stat"><small>누적 정답률</small><strong>${s.rate}%</strong><i>${s.correct}문항 정답</i></div><div class="stat"><small>복습할 오답</small><strong>${s.wrong}</strong><i>반복 풀이 권장</i></div><div class="stat"><small>완료한 시험</small><strong>${s.exams}</strong><i>${recent?`최근 ${recent.score}/${recent.total}`:'첫 시험을 시작하세요'}</i></div></section>
     <div class="section-head"><div><h2>추천 학습</h2><p>현재 기록을 기준으로 바로 이어서 학습합니다.</p></div></div>
     <section class="grid"><button class="course-card" data-act="practice"><div class="topline"><span class="badge">3 SOURCES</span><span>→</span></div><h3>단원별 학습</h3><p>연습문제 · 웹교안 문제 · 워크북을 구분해 학습합니다.</p></button><button class="course-card" data-act="wrong"><div class="topline"><span class="badge red">REVIEW</span><span>→</span></div><h3>오답 집중 복습</h3><p>틀린 문제 ${s.wrong}개를 다시 풀어 기억을 강화합니다.</p></button><button class="course-card" data-act="exam"><div class="topline"><span class="badge green">30 QUESTIONS</span><span>→</span></div><h3>실전 모의고사</h3><p>해설은 제출 후 공개되며 시험 기록이 저장됩니다.</p></button></section>`;
-    view.onclick=e=>{const a=e.target.closest('[data-act]')?.dataset.act;if(a==='continue'||a==='practice')go('practice');if(a==='wrong')go('review');if(a==='exam')go('mock')};
+    view.onclick=e=>{const a=e.target.closest('[data-act]')?.dataset.act;if(a==='continue'||a==='practice')go('practice');if(a==='wrong')go('review');if(a==='exam')go('mock');if(a==='resume'&&draft)resumeDraft(draft)};
   }
   function studyTabs(active){return `<div class="study-tabs"><button data-study-tab="practice" class="${active==='practice'?'active':''}">연습문제</button><button data-study-tab="web" class="${active==='web'?'active':''}">웹교안 문제</button><button data-study-tab="workbook" class="${active==='workbook'?'active':''}">워크북 문제</button></div>`}
   function studyHome(){
@@ -213,11 +283,70 @@
   function mock(){
     const cards=Array.from({length:20},(_,i)=>i+1).map(n=>{const h=state.history.find(x=>x.round===n),seed=n<=5?'기존 출제문제 중심':'전 범위 균형 구성';return `<button class="exam-card" data-round="${n}"><div class="topline"><span class="badge ${h?'green':''}">${h?'완료':'MOCK'}</span><span>${h?`${h.score}/${h.total}`:'30문항'}</span></div><h3>모의고사 ${String(n).padStart(2,'0')}회</h3><p>${seed} · 제한시간 40분</p><div class="mini-progress"><i style="width:${h?pct(h.score,h.total):0}%"></i></div><div class="card-meta"><span>${h?new Date(h.date).toLocaleDateString('ko-KR'):'미응시'}</span><span>전 범위</span></div></button>`}).join('');
     const custom=state.customExams.map((x,i)=>`<button class="exam-card" data-round="${i+21}"><div class="topline"><span class="badge">AI IMPORT</span><span>${x.questions.length}문항</span></div><h3>${esc(x.title)}</h3><p>ChatGPT에서 가져온 사용자 시험</p></button>`).join('');
-    view.innerHTML=`<div class="section-head"><div><h2>실전 모의고사</h2><p>매회 30문항 · 40분 · 제출 후 정답과 해설 공개</p></div><button data-ai>AI 시험 추가</button></div><div class="material-note"><strong>현재 버전</strong><span>연습문제·웹교안 수준 · 워크북 포함 심화 모의고사는 11월 기말 대비 업데이트 예정</span></div><section class="grid">${cards}${custom}</section>`;
-    view.onclick=e=>{if(e.target.closest('[data-ai]'))go('ai');const b=e.target.closest('[data-round]');if(b){const n=+b.dataset.round;startQuiz(examQuestions(n),{title:n<=20?`모의고사 ${n}회`:state.customExams[n-21].title,mode:'exam',round:n,minutes:40})}};
+    view.innerHTML=`<div class="section-head"><div><h2>실전 모의고사</h2><p>매회 30문항 · 40분 · 제출 후 정답과 해설 공개</p></div><button data-ai>AI 시험 추가</button></div><div class="material-note"><strong>일반 모의고사</strong><span>연습문제·웹교안 수준 · 워크북이 포함된 시험은 <button class="btn light" data-open-advanced>심화 모의고사 10회</button>에서 볼 수 있습니다.</span></div><section class="grid">${cards}${custom}</section>`;
+    view.onclick=e=>{if(e.target.closest('[data-open-advanced]'))return go('advanced');if(e.target.closest('[data-ai]'))return go('ai');const b=e.target.closest('[data-round]');if(b){const n=+b.dataset.round;startQuiz(examQuestions(n),{title:n<=20?`모의고사 ${n}회`:state.customExams[n-21].title,mode:'exam',round:n,minutes:40})}};
   }
-  function startQuiz(questions,opts){
-    session={questions,index:0,selected:new Array(questions.length).fill(null),revealed:new Array(questions.length).fill(false),...opts,started:Date.now(),left:(opts.minutes||0)*60};renderQuestion();if(opts.mode==='exam')startTimer();
+
+  function advanced() {
+    const cards = ADVANCED_EXAMS.map(exam => {
+      const result = state.history.find(item => item.examId === exam.id);
+      const draft = drafts[exam.id];
+      const total = exam.groups.reduce((sum, group) => sum + group.questions.length, 0);
+      const status = draft ? '이어서 풀기' : (result ? '다시 풀기' : '시험 시작');
+      const detail = draft ? `${draft.index + 1}번 문항부터` : (result ? `최근 성적 ${result.score}/${result.total}` : '미응시');
+      return `<button class="exam-card" data-advanced-round="${exam.id}"><h3>${esc(exam.title)}</h3>
+        <p>${total}문항 · 40분</p><div class="card-meta"><span>${detail}</span><span>${status}</span></div></button>`;
+    }).join('');
+    const topics = ADVANCED_EXAMS[0]?.groups.map(group =>
+      `<li>${esc(group.title)} <b>${group.questions.length}문항</b></li>`).join('') || '';
+    view.innerHTML = `<div class="section-head"><div><h2>심화 모의고사 10회</h2>
+      <p>매회 30문항 · 40분 · 제출 후 정답과 해설 확인</p></div></div>
+      <div class="material-note"><div><strong>회차별 출제 범위</strong>
+      <ul class="exam-topics">${topics}</ul><span>워크북 20문항 · 웹교안 선별 5문항 · 신규 사례형 5문항</span></div></div>
+      <section class="grid">${cards || '<div class="empty">시험 파일을 불러오지 못했습니다. 페이지를 새로고침해 주세요.</div>'}</section>`;
+    view.onclick = event => {
+      const id = event.target.closest('[data-advanced-round]')?.dataset.advancedRound;
+      const exam = ADVANCED_EXAMS.find(item => item.id === id);
+      if (!exam) return;
+      startQuiz(exam.groups.flatMap(group => group.questions), {
+        title: exam.title, examId: exam.id, mode: 'exam', minutes: 40
+      });
+    };
+  }
+
+  function startQuiz(questions, opts) {
+    if (!questions?.length) return;
+    const key = opts.key || opts.examId || (opts.mode === 'exam'
+      ? `exam-${opts.round <= 20 ? opts.round : uid(questions[0])}`
+      : `learn-${opts.title}-${currentPage === 'review' ? 'review' : uid(questions[0])}`);
+    const draft = drafts[key];
+    if (draft && resumeDraft(draft)) return;
+    stopTimer();
+    session = {
+      ...opts, key, page: currentPage, questions,
+      index: 0, selected: questions.map(() => null), revealed: questions.map(() => false),
+      left: (opts.minutes || 0) * 60, completed: false
+    };
+    saveDraft();
+    renderQuestion();
+    if (opts.mode === 'exam') startTimer();
+  }
+
+  function resumeDraft(draft) {
+    const questions = resolveDraft(draft);
+    if (!questions || !['learn','exam'].includes(draft.mode) ||
+        !Array.isArray(draft.selected) || !Array.isArray(draft.revealed)) return false;
+    stopTimer();
+    if (currentPage !== draft.page && Object.hasOwn(titles, draft.page)) go(draft.page);
+    const index = Number.isInteger(draft.index) ? Math.min(questions.length - 1, Math.max(0, draft.index)) : 0;
+    session = {
+      ...draft, questions, index, completed: false,
+      selected: questions.map((q, i) => Number.isInteger(draft.selected[i]) && q.o[draft.selected[i]] != null ? draft.selected[i] : null),
+      revealed: questions.map((_, i) => draft.mode === 'learn' && draft.revealed[i] === true)
+    };
+    renderQuestion();
+    if (session.mode === 'exam') startTimer();
+    return true;
   }
   function renderQuestion(){
     const s=session,q=s.questions[s.index],chosen=s.selected[s.index],reveal=s.revealed[s.index],isExam=s.mode==='exam';
@@ -226,35 +355,125 @@
     const nums=s.questions.map((item,i)=>`<button data-jump="${i}" class="${s.selected[i]!==null?'done':''} ${s.revealed[i]&&!isAnswerCorrect(item,s.selected[i])?'wrong':''} ${i===s.index?'current':''}">${i+1}</button>`).join('');
     const flags=`${q.issue?'<span class="badge red">원문 문항 확인</span>':''}${q.reconstructed?'<span class="badge">정의 복원</span>':''}`;
     view.innerHTML=`<div class="quiz-layout"><section class="quiz-main"><div class="quiz-head"><div><span class="eyebrow">${isExam?'EXAM MODE':'STUDY MODE'}</span><h2>${esc(s.title)}</h2></div>${isExam?'<span class="timer" id="timer"></span>':''}</div><article class="question-card"><div class="qmeta"><span>문제 ${s.index+1} / ${s.questions.length} · ${esc(q.c||'전 범위')} · ${esc(q.s||'통합')} ${flags}</span><button class="bookmark ${state.bookmarks.includes(uid(q))?'on':''}" data-bookmark>★</button></div><div class="stem">${q.q}</div><div class="options">${options}</div>${reveal?`<div class="explain"><strong>${isAnswerCorrect(q,chosen)?'정답입니다.':'정답 '+answerLabel(q)}</strong>${esc(q.e)}</div>`:''}</article><div class="quiz-actions"><button class="btn light" data-prev ${s.index===0?'disabled':''}>이전</button>${!isExam&&chosen!==null&&!reveal?'<button class="btn gold" data-check>정답 확인</button>':''}<button class="btn" data-next>${s.index===s.questions.length-1?(isExam?'제출하기':'학습 마치기'):'다음'}</button></div></section><aside class="quiz-side"><div class="side-panel"><h3>문제 바로가기</h3><div class="num-grid">${nums}</div>${isExam?'<button class="btn gold side-submit" data-submit>시험 제출</button>':''}</div></aside></div>`;
+    view.querySelector('.side-panel').insertAdjacentHTML('beforeend',
+      '<button class="btn light side-submit" data-leave>저장하고 나가기</button>');
     if(isExam)paintTimer();
     view.onclick=quizClick;
   }
   function quizClick(e){
-    const s=session;if(!s)return;const q=s.questions[s.index];
-    const ob=e.target.closest('[data-option]');if(ob&&!s.revealed[s.index]){s.selected[s.index]=+ob.dataset.option;if(s.mode==='learn'){s.revealed[s.index]=true;record(q,s.selected[s.index])}renderQuestion();return}
+    const s=session;if(!s||s.completed)return;const q=s.questions[s.index];
+    if (e.target.closest('[data-leave]')) {
+      if (!saveDraft()) return toast('이 브라우저에 진행 상황을 저장하지 못했습니다.');
+      go(s.page);
+      toast('진행 상황을 저장했습니다.');
+      return;
+    }
+    const ob=e.target.closest('[data-option]');if(ob&&!s.revealed[s.index]){s.selected[s.index]=+ob.dataset.option;if(s.mode==='learn'){s.revealed[s.index]=true;record(q,s.selected[s.index])}saveDraft();renderQuestion();return}
     if(e.target.closest('[data-bookmark]')){const id=uid(q),i=state.bookmarks.indexOf(id);i>=0?state.bookmarks.splice(i,1):state.bookmarks.push(id);save();renderQuestion();return}
-    const jump=e.target.closest('[data-jump]');if(jump){s.index=+jump.dataset.jump;renderQuestion();return}
-    if(e.target.closest('[data-prev]')){s.index--;renderQuestion();return}
-    if(e.target.closest('[data-check]')){s.revealed[s.index]=true;record(q,s.selected[s.index]);renderQuestion();return}
+    const jump=e.target.closest('[data-jump]');if(jump){s.index=+jump.dataset.jump;saveDraft();renderQuestion();return}
+    if(e.target.closest('[data-prev]')){s.index--;saveDraft();renderQuestion();return}
+    if(e.target.closest('[data-check]')){s.revealed[s.index]=true;record(q,s.selected[s.index]);saveDraft();renderQuestion();return}
     if(e.target.closest('[data-submit]')){submitExam();return}
-    if(e.target.closest('[data-next]')){if(s.index<s.questions.length-1){s.index++;renderQuestion()}else if(s.mode==='exam')submitExam();else finishLearning()}
+    if(e.target.closest('[data-next]')){if(s.index<s.questions.length-1){s.index++;saveDraft();renderQuestion()}else if(s.mode==='exam')submitExam();else finishLearning()}
   }
   function record(q,answer){const id=uid(q);state.answers[id]={id,answer,correct:isAnswerCorrect(q,answer),date:Date.now()};save()}
-  function finishLearning(){const correct=session.questions.filter((q,i)=>isAnswerCorrect(q,session.selected[i])).length;showResult(correct,session.questions.length,session.questions.filter((q,i)=>!isAnswerCorrect(q,session.selected[i])));}
-  function submitExam(){
-    const unanswered=session.selected.filter(x=>x===null).length;if(unanswered&&!confirm(`아직 ${unanswered}문항을 풀지 않았습니다. 제출할까요?`))return;
-    stopTimer();const correct=session.questions.filter((q,i)=>isAnswerCorrect(q,session.selected[i])).length;
-    session.questions.forEach((q,i)=>record(q,session.selected[i]));
-    state.history.unshift({round:session.round,title:session.title,score:correct,total:session.questions.length,date:Date.now(),minutes:Math.round((Date.now()-session.started)/60000)});state.history=state.history.slice(0,100);save();
-    showResult(correct,session.questions.length,session.questions.filter((q,i)=>!isAnswerCorrect(q,session.selected[i])));
+  function finishLearning() {
+    const wrong = session.questions.filter((q, i) => !isAnswerCorrect(q, session.selected[i]));
+    session.completed = true;
+    removeDraft(session.key);
+    showResult(session.questions.length - wrong.length, session.questions.length, wrong);
+  }
+
+  function submitExam(timedOut = false) {
+    if (!session || session.completed) return;
+    const unanswered = session.selected.filter(answer => answer === null).length;
+    if (!timedOut && unanswered && !confirm(`아직 ${unanswered}문항을 풀지 않았습니다. 제출할까요?`)) return;
+    rememberRemainingTime();
+    stopTimer();
+    const {round, examId, title, questions, selected, minutes, left, key} = session;
+    const date = Date.now();
+    const wrong = questions.filter((q, i) => !isAnswerCorrect(q, selected[i]));
+    questions.forEach((q, i) => {
+      const id = uid(q);
+      state.answers[id] = {id, answer: selected[i], correct: isAnswerCorrect(q, selected[i]), date};
+    });
+    const score = questions.length - wrong.length;
+    state.history.unshift({round, examId, title, score, total: questions.length, date, minutes: Math.round(minutes - left / 60)});
+    state.history = state.history.slice(0, 100);
+    save();
+    session.completed = true;
+    removeDraft(key);
+    showResult(score, questions.length, wrong);
   }
   function showResult(correct,total,wrong){
     const p=pct(correct,total);view.innerHTML=`<section class="result-hero"><span class="eyebrow">SESSION COMPLETE</span><h2>${esc(session.title)} 결과</h2><div class="score-ring" style="--score:${p}%"><strong>${p}%</strong></div><p>${total}문항 중 <b>${correct}문항</b> 정답 · 오답 ${total-correct}문항</p><div><button class="btn gold" data-retry>오답 다시 풀기</button> <button class="btn light" data-home>학습 홈</button></div></section><div class="section-head"><div><h2>오답 확인</h2><p>문제를 눌러 정답과 해설을 확인하세요.</p></div></div><div class="review-list">${wrong.length?wrong.map((q,i)=>`<div class="review-row" data-wrong="${i}"><span class="mark">×</span><div><p>${strip(q.q)}</p><small>${esc(q.c||'전 범위')} · 정답 ${answerLabel(q)}</small></div></div>`).join(''):'<div class="empty">모든 문제를 맞혔습니다.</div>'}</div>`;
-    view.onclick=e=>{if(e.target.closest('[data-home]'))go('dashboard');if(e.target.closest('[data-retry]')){if(wrong.length)startQuiz(wrong,{title:'오답 다시 풀기',mode:'learn'})};const r=e.target.closest('[data-wrong]');if(r)showQuestionModal(wrong[+r.dataset.wrong])};
+    if (session.mode === 'exam') {
+      const items = session.questions.map((q, i) =>
+        `<li><button class="btn light" data-solution="${i}">${i + 1}번 · ${esc(q.c || '전 범위')}</button></li>`).join('');
+      view.insertAdjacentHTML('beforeend', `<details class="panel exam-solutions"><summary>전체 정답·해설 보기</summary>
+        <ol class="exam-topics">${items}</ol></details>`);
+    }
+    view.onclick = event => {
+      if (event.target.closest('[data-home]')) return go('dashboard');
+      if (event.target.closest('[data-retry]') && wrong.length) {
+        return startQuiz(wrong, {title: '오답 다시 풀기', mode: 'learn', key: `retry-${session.key}`});
+      }
+      const wrongRow = event.target.closest('[data-wrong]');
+      if (wrongRow) return showQuestionModal(wrong[+wrongRow.dataset.wrong]);
+      const solution = event.target.closest('[data-solution]');
+      if (solution) showQuestionModal(session.questions[+solution.dataset.solution]);
+    };
   }
-  function startTimer(){stopTimer();timerId=setInterval(()=>{if(!session)return;session.left--;paintTimer();if(session.left<=0){stopTimer();toast('제한시간이 끝나 자동 제출합니다.');submitExam()}},1000)}
+
+  function rememberRemainingTime() {
+    if (session?.mode === 'exam' && timerDeadline !== null) {
+      session.left = Math.max(0, Math.ceil((timerDeadline - Date.now()) / 1000));
+    }
+  }
+
+  function startTimer() {
+    if (document.hidden || timerDeadline !== null || !session || session.completed) return;
+    timerDeadline = Date.now() + session.left * 1000;
+    function tick() {
+      rememberRemainingTime();
+      paintTimer();
+      if (session.left <= 0) {
+        toast('제한시간이 끝나 자동 제출합니다.');
+        submitExam(true);
+      }
+    }
+    timerId = setInterval(tick, 1000);
+    tick();
+  }
+
   function paintTimer(){const el=document.getElementById('timer');if(el){const m=Math.floor(session.left/60),s=session.left%60;el.textContent=`${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}`;el.style.color=session.left<300?'var(--red)':''}}
-  function stopTimer(){if(timerId)clearInterval(timerId);timerId=null}
+  function stopTimer() {
+    if (timerId !== null) clearInterval(timerId);
+    timerId = null;
+    timerDeadline = null;
+  }
+
+  function pauseQuiz() {
+    saveDraft();
+    stopTimer();
+  }
+
+  function resumeVisibleExam() {
+    if (session?.mode === 'exam' && !session.completed) startTimer();
+  }
+
+  window.addEventListener('pagehide', pauseQuiz);
+  window.addEventListener('pageshow', resumeVisibleExam);
+  window.addEventListener('storage', event => {
+    if (event.key !== DRAFT_KEY) return;
+    drafts = loadDrafts();
+    if (!session && currentPage === 'dashboard') dashboard();
+    if (!session && currentPage === 'advanced') advanced();
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) pauseQuiz();
+    else resumeVisibleExam();
+  });
   function review(){
     const map=new Map(bank.all.map(q=>[uid(q),q]));state.customExams.flatMap(x=>x.questions).forEach(q=>map.set(uid(q),q));
     const wrongIds=Object.values(state.answers).filter(x=>!x.correct).map(x=>x.id),wrong=wrongIds.map(id=>map.get(id)).filter(Boolean),marks=state.bookmarks.map(id=>map.get(id)).filter(Boolean);

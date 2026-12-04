@@ -6,3 +6,10 @@
 .source-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}.source-card{min-height:210px;background:#fff;border:1px solid var(--line);border-radius:15px;padding:23px;text-align:left;color:inherit;cursor:pointer;box-shadow:var(--shadow);transition:.18s}.source-card:hover{transform:translateY(-3px);border-color:var(--gold)}.source-card .topline{display:flex;justify-content:space-between;align-items:center}.source-card h3{font-family:Georgia,"Noto Serif KR",serif;font-size:21px;margin:28px 0 7px}.source-card p{color:var(--muted);font-size:13px;margin:0 0 22px}@media(max-width:900px){.source-grid{grid-template-columns:1fr}}
 .cloud-controls{margin-left:auto;display:flex;align-items:center;gap:9px}.cloud-controls+.reset-data{margin-left:0}.cloud-status{font-size:11px;color:var(--muted)}.cloud-status.online{color:var(--green)}.cloud-status.syncing{color:var(--blue)}.cloud-status.error{color:var(--red)}.cloud-auth{border:1px solid #ced9e8;background:#fff;color:var(--blue);border-radius:8px;padding:7px 11px;cursor:pointer}.modal-help{color:var(--muted);font-size:14px}.field-label{display:block;margin:18px 0 6px;font-size:13px;font-weight:700}.cloud-email{width:100%;margin-bottom:10px}.cloud-login-submit{width:100%}.form-message{min-height:22px;font-size:12px;color:var(--muted)}.form-message.success{color:var(--green)}.form-message.error{color:var(--red)}
 @media(max-width:580px){.cloud-status{display:none}.cloud-auth,.reset-data{font-size:10px;padding:6px 8px}.cloud-controls{margin-left:auto}}
+.sidebar nav{min-height:0;overflow:auto}
+.hero .cta p{margin:0 0 8px;font-size:13px}
+.exam-topics{display:flex;flex-wrap:wrap;gap:6px 16px;margin:8px 0;padding:0;list-style:none}
+.exam-topics li{font-size:13px}
+.exam-solutions{margin-top:18px;padding:15px}
+.exam-solutions summary{cursor:pointer;font-weight:700}
+.exam-solutions .btn{font-size:13px;padding:6px 10px}

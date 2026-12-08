@@ -480,7 +480,11 @@
     view.innerHTML=`<div class="section-head"><div><h2>오답·즐겨찾기</h2><p>기억이 흐려지기 전에 다시 풀어 보세요.</p></div></div><div class="stats"><div class="stat"><small>누적 오답</small><strong>${wrong.length}</strong></div><div class="stat"><small>즐겨찾기</small><strong>${marks.length}</strong></div><div class="stat"><small>시험 기록</small><strong>${state.history.length}</strong></div><div class="stat"><small>누적 정답률</small><strong>${stats().rate}%</strong></div></div><div class="toolbar"><button class="btn danger" data-wrong-start ${wrong.length?'':'disabled'}>오답 전체 풀기</button><button class="btn light" data-mark-start ${marks.length?'':'disabled'}>즐겨찾기 풀기</button></div><div class="review-list">${wrong.length?wrong.slice(0,50).map((q,i)=>`<div class="review-row" data-open="${i}"><span class="mark">×</span><div><p>${strip(q.q)}</p><small>${esc(q.c||'전 범위')} · ${esc(q.s||'통합')}</small></div></div>`).join(''):'<div class="empty">아직 복습할 오답이 없습니다.</div>'}</div>`;
     view.onclick=e=>{if(e.target.closest('[data-wrong-start]')&&wrong.length)startQuiz(wrong,{title:'누적 오답 복습',mode:'learn'});if(e.target.closest('[data-mark-start]')&&marks.length)startQuiz(marks,{title:'즐겨찾기 복습',mode:'learn'});const r=e.target.closest('[data-open]');if(r)showQuestionModal(wrong[+r.dataset.open])};
   }
-  function showQuestionModal(q){const keys=answerKeys(q);openModal(`<span class="badge">${esc(q.c||'전 범위')}</span><h3>${q.q}</h3>${q.o.map((x,i)=>`<p ${keys.includes(i)?'style="color:var(--green);font-weight:700"':''}>${CIRC[i]||i+1} ${esc(x)}</p>`).join('')}<div class="explain"><strong>정답 ${answerLabel(q)}</strong>${esc(q.e)}</div>`)}
+  function showQuestionModal(q) {
+    const keys = answerKeys(q);
+    const options = q.o.map((option, i) => `<p ${keys.includes(i) ? 'style="color:var(--green);font-weight:700"' : ''}>${CIRC[i] || i+1} ${esc(option)}</p>`).join('');
+    openModal(`<span class="badge">${esc(q.c || '전 범위')}</span><div class="stem">${q.q}</div>${options}<div class="explain"><strong>정답 ${answerLabel(q)}</strong>${esc(q.e)}</div>`);
+  }
   function ai(){
     const categories=[...new Set(bank.all.map(q=>q.c).filter(Boolean))].slice(0,30).join(', ');
     const prompt=`당신은 대한민국 민법 채권각론 시험 출제위원입니다. 아래 범위를 바탕으로 중복 없는 4지선다형 모의고사 30문항을 만드세요. 단순 암기, 사례형, 판례형을 균형 있게 구성하고 각 문항에 정확한 정답과 학습용 해설을 붙이세요.\n\n범위: ${categories}\n근거: 사용자가 제공하는 워크북, 연습문제, 강의록만 사용\n\n반드시 설명이나 마크다운 없이 다음 JSON 배열만 출력하세요.\n[{"c":"단원","s":"강의록/워크북","q":"문제","o":["보기1","보기2","보기3","보기4"],"a":0,"e":"해설"}]\n\na는 정답 보기의 0부터 시작하는 위치입니다. 법령 개정 가능성이 있는 내용은 제공 자료의 학기 기준을 따르세요.`;

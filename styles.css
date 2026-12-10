@@ -13,3 +13,13 @@
 .exam-solutions{margin-top:18px;padding:15px}
 .exam-solutions summary{cursor:pointer;font-weight:700}
 .exam-solutions .btn{font-size:13px;padding:6px 10px}
+.explain{white-space:pre-line}
+.review-ranked{cursor:default;justify-content:space-between;align-items:flex-start}
+.review-ranked-main{min-width:0}
+.review-question{display:block;margin:0 0 4px;padding:0;border:0;background:none;color:inherit;text-align:left;font:inherit;font-size:14px;cursor:pointer}
+.review-question:hover{text-decoration:underline}
+.review-ranked-actions{flex-shrink:0;display:grid;justify-items:end;gap:4px}
+.review-ranked-actions strong{font-size:14px;color:var(--red)}
+.review-ranked-actions .btn{padding:6px 10px}
+[data-repeat-filter][aria-pressed="true"]{background:#e7eaf0;color:#17223b}
+@media(max-width:560px){.review-ranked{flex-direction:column}.review-ranked-actions{width:100%;grid-template-columns:auto 1fr auto;justify-items:start;align-items:center;gap:8px}}
